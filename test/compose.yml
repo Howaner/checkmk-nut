@@ -1,0 +1,21 @@
+services:
+  checkmk:
+    image: checkmk/check-mk-raw
+    restart: "no"
+    ports:
+      - 8733:5000
+    tmpfs:
+      - /opt/omd/sites/cmk/tmp:uid=1000,gid=1000
+    volumes:
+      - type: bind
+        source: ./sites
+        target: /omd/sites
+      - type: bind
+        source: ../src
+        target: /omd/sites/cmk/local/lib/python3/cmk_addons/plugins/nut
+      - type: bind
+        source: /etc/localtime
+        target: /etc/localtime
+        read_only: true
+    environment:
+      CMK_PASSWORD: "test"

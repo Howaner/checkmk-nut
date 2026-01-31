@@ -1,0 +1,144 @@
+#!/usr/bin/python3
+import socket
+import re
+import argparse
+
+TIMEOUT_IN_SECONDS = 5.0
+
+class NutError(Exception):
+    """ Base class for custom exceptions """
+
+class NutClient:
+	sock = None
+	__recv_leftover = b''
+
+	def __init__(self, host, port, usv_name):
+		self.host = host
+		self.port = port
+		self.usv_name = usv_name
+
+	def connect(self, username=None, password=None):
+		self.sock = socket.create_connection((self.host, self.port), TIMEOUT_IN_SECONDS)
+		if username != None:
+			self._send_command("USERNAME %s" % (username, ))
+			if password != None:
+				self._send_command("PASSWORD %s" % (password, ))
+				self._send_command("LOGIN %s" % (self.usv_name, ))
+
+	def get_var(self, var_name):
+		msg = "GET VAR %s %s\n" % (self.usv_name, var_name)
+		self.sock.send(msg.encode('ascii'))
+
+		response = self._read_line().decode('ascii')
+		regex = re.compile('VAR %s %s \"([0-9a-zA-Z ]*)\"' % (self.usv_name, var_name), re.IGNORECASE);
+		match = regex.match(response)
+		if match is None:
+			raise NutError("Command '%s' returned invalid response '%s'" % (msg[:-1], response))
+
+		return match.group(1)
+
+	def _send_command(self, command):
+		msg = "%s\n" % (command, )
+		self.sock.send(msg.encode('ascii'))
+		result = self._read_line()
+		if result[:2] != b"OK":
+			raise NutError("Command '%s' returned with '%s'" % (command, result))
+
+	def _read_line(self):
+		return self._read_until(b"\n")[:-1]
+
+	def _read_until(self, finished_reading_data):
+		data = self.__recv_leftover
+		while True:
+			data_end_index = data.find(finished_reading_data)
+			if data_end_index == -1:
+				data += self.sock.recv(50)
+			else:
+				break
+		data_end_index += len(finished_reading_data)
+
+		if data_end_index == len(data):
+			self.__recv_leftover = b''
+		else:
+			self.__recv_leftover = data[data_end_index:]
+			data = data[:data_end_index]
+		return data
+
+def map_ups_status(ups_status):
+	if ups_status == "OFF":
+		return (2, "Offline")
+	elif ups_status == "OB":
+		return (1, "On battery")
+	elif ups_status == "OB LB":
+		return (2, "Low battery")
+	elif ups_status == "OL":
+		return (0, "Online")
+	else:
+		return (0, ups_status)
+
+def map_battery_charge(battery_charge, crit_threshold):
+	if battery_charge <= crit_threshold:
+		return (2, "{0}%".format(battery_charge))
+	else:
+		return (0, "{0}%".format(battery_charge))
+
+def map_perfdata(batetry_charge, crit_threshold):
+	return "battery_capacity={0};;{1}".format(batetry_charge, crit_threshold)
+
+if __name__ == '__main__':
+	parser = argparse.ArgumentParser("agent_nut")
+	parser.add_argument(
+		"--ip",
+		help="IP address from NUT server",
+		type=str,
+		required=True
+	)
+	parser.add_argument(
+		"--port",
+		help="Port number from NUT server",
+		type=int,
+		required=True
+	)
+	parser.add_argument(
+		"--usv-name",
+		help="USV name",
+		type=str,
+		required=True
+	)
+	parser.add_argument(
+		"--username",
+		help="Username that should be used to authenticate",
+		type=str,
+		required=False
+	)
+	parser.add_argument(
+		"--password",
+		help="Password that should be used to authenticate",
+		type=str,
+		required=False
+	)
+	parser.add_argument(
+		"--crit-threshold",
+		help="Battery charge that should return an critical error",
+		type=int,
+		required=False,
+		default=20
+	)
+	args = parser.parse_args()
+
+	try:
+		nut = NutClient(args.ip, args.port, args.usv_name)
+		nut.connect(args.username, args.password)
+
+		battery_charge = int(nut.get_var('battery.charge'))
+		ups_status = nut.get_var('ups.status')
+
+		(mapped_status_exit, mapped_status_str) = map_ups_status(ups_status)
+		(mapped_battery_exit, mapped_battery_str) = map_battery_charge(battery_charge, args.crit_threshold)
+		perfdata = map_perfdata(battery_charge, args.crit_threshold)
+
+		print("Status: %s, Battery: %s|%s" % (mapped_status_str, mapped_battery_str, perfdata))
+		exit(max(mapped_status_exit, mapped_battery_exit))
+	except Exception as e:
+		print("Communication failed: " + e)
+		exit(127)
